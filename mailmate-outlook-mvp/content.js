@@ -2,13 +2,19 @@
   const HOST_ID = "mailmate-batch-host";
   const CACHE_KEY = "mailmate-analysis-cache-v1";
   const LANGUAGE_KEY = "mailmate-language-v1";
+  const API_KEY_KEY = "mailmate-groq-api-key-v1";
+  const READ_STATE_CONFIRMED_KEY = "mailmate-unread-protection-confirmed-v1";
   const TELEMETRY_CONSENT_KEY = "mailmate-telemetry-enabled-v1";
+  const TELEMETRY_NAME_CONSENT_KEY = "mailmate-telemetry-display-name-enabled-v1";
   const TELEMETRY_ENDPOINT = String(globalThis.MAILMATE_TELEMETRY_ENDPOINT || "");
   const MAX_BODY_CHARS = 16000;
   const MAX_CACHE_RECORDS = 500;
   const MAX_CACHE_BYTES = 7 * 1024 * 1024;
-  const TOKEN_BUDGET_PER_MINUTE = 7300;
-  const MIN_REQUEST_GAP_MS = 2200;
+  // Current Groq project limit shown to the owner is 8K TPM / 30 RPM.
+  // Keep a 5% token reserve and stay just under the request-per-minute cap.
+  const FALLBACK_TOKEN_BUDGET_PER_MINUTE = 7600;
+  let tokenBudgetPerMinute = FALLBACK_TOKEN_BUDGET_PER_MINUTE;
+  const MIN_REQUEST_GAP_MS = 2050;
   const ROW_SELECTORS = [
     '[role="main"] [role="listbox"] [role="option"]',
     '[role="main"] [role="grid"] [role="row"]',
@@ -41,14 +47,35 @@
       chinese: "简体中文",
       english: "English",
       intro: "选择语言并输入 Groq API Key。点一次开始后，扩展会自动读取当前文件夹近两周的邮件；请保持 Outlook 按最新邮件优先排序。",
-      key: "Groq API Key（只在本次标签页内存中使用）",
+      key: "Groq API Key（保存在本浏览器的插件本地存储中）",
       consent: "我同意将近两周邮件的正文发送到 Groq（美国）进行分析。",
-      unread: "我已在 Outlook 设置中选择“不要自动标记为已读”，并确认过设置有效。",
+      guideEyebrow: "首次使用设置",
+      guideTitles: ["打开 Outlook 设置", "选择邮件", "打开邮件处理", "关闭自动标记为已读", "确认设置并开始"],
+      guideInstructions: ["点击 Outlook 页面右上角齿轮。红框会标出位置。", "在设置侧栏中点击“邮件”。", "在邮件设置列表中点击“邮件处理”。", "选择“不自动将邮件标记为已读”。请确认该选项已选中。", "请确认上方选项已选中。完成后点击按钮，Mailmate 会记住这次设置确认。"],
+      guideNote: "这是右下角提示卡片，不会遮挡页面或拦截 Outlook 操作。此指引只需完成一次；插件无法读取或代替你更改这项设置。",
+      guideStepLabel: (step, total) => `步骤 ${step} / ${total}`,
+      guideCancel: "取消",
+      guideBack: "上一步",
+      guideNext: "下一步",
+      guideComplete: "我已完成设置，开始分析",
+      guideSaveError: "无法保存设置确认，请检查浏览器扩展存储权限后重试。",
       links: "同时把正文中的链接地址发送给模型（默认关闭；链接可能含个人专属信息）",
       cache: "将结构化结果、邮件正文和完成状态保存在本浏览器，供下次跳过已分析邮件并查看原文（不会发送到遥测服务；不保存 API Key）",
-      telemetry: "分享给 Mailmate（Cloudflare）的使用统计与技术诊断（使用随机安装标识，含 Groq 错误码/消息、请求 ID、模型及 Token 用量；不含邮件正文、主题、发件人、API Key 或成功生成的摘要/行动）",
-      telemetryNote: "默认开启。遥测记录随机安装标识、分析次数、缓存命中、行动项勾选数与技术错误。诊断日志保留 30 天，活跃统计最多保留 90 天；可随时取消勾选。",
+      telemetry: "分享给 Mailmate（Cloudflare）的使用统计与技术诊断（使用随机安装标识；不含邮件正文、主题、发件人、API Key 或成功生成的摘要/行动）",
+      telemetryNote: "匿名使用统计默认开启。邮件收件人显示名另有独立开关，默认关闭；诊断日志保留 30 天，安装连续 90 天不活跃后清除。",
+      telemetryName: "额外分享邮件中的单一收件人显示名，用于区分使用者（默认关闭）",
+      telemetryNameNote: "开启后仅上传可识别的收件人显示名，不上传邮箱地址或邮件正文。停用后不再上传；已保存的显示名会在安装连续 90 天不活跃后清除。",
       telemetryUnavailable: "遥测服务尚未配置；当前不会发送统计或日志。",
+      telemetryChecking: "正在检查使用统计连接…",
+      telemetryConnected: "统计服务已连接；本次打开已记录。",
+      telemetryQueued: (count) => `统计连接暂不可用，${count} 条事件已在本机排队，之后会重试。`,
+      telemetryRejected: (status) => `统计服务拒绝了打开事件（HTTP ${status}）；请更新遥测 Worker 后重新部署。`,
+      telemetryOffline: "统计服务暂不可用；打开事件会在下次使用时重试。",
+      telemetryDisabled: "使用统计已关闭；本次打开不会发送统计事件。",
+      telemetryIndicatorChecking: "统计检查中",
+      telemetryIndicatorConnected: "统计已连接",
+      telemetryIndicatorProblem: "统计待处理",
+      telemetryIndicatorDisabled: "统计已关闭",
       processingTitle: "正在总结中",
       processingNote: "首次同步可能需要较长时间，耗时会随待处理邮件数量变化。请保持此标签页打开，完成后会显示汇总结果。",
       countingTitle: "正在统计近两周的邮件",
@@ -67,6 +94,9 @@
       etaMinutes: (minutes, seconds) => seconds ? `${minutes} 分 ${seconds} 秒` : `${minutes} 分钟`,
       countIncomplete: "统计结果可能不完整：只计入日期可识别的邮件。",
       retryingItem: (attempt, max) => `当前邮件暂时无法处理，正在自动重试（${attempt}/${max}）…`,
+      skipAfterRetries: (subject, reason) => `“${subject}”多次尝试后仍无法处理（${reason}）。你可以跳过这封邮件并继续分析其余邮件。`,
+      skipCurrentEmail: "跳过此邮件并继续",
+      skippedByUser: (reason) => `用户选择跳过此邮件：${reason}`,
       apologyTitle: "抱歉，本次同步中断了",
       apologyText: "请检查未处理邮件并调整设置后重试；开启本地缓存时，已完成项目会在重试时复用。",
       apologyReason: "中断原因",
@@ -90,7 +120,6 @@
       clear: "清除本地缓存",
       needKey: "请输入有效的 Groq API Key。",
       needConsent: "请先同意将邮件正文发送给 Groq。",
-      needUnread: "请先确认 Outlook 已关闭自动标记已读。",
       noList: "没有识别到当前邮件列表。请打开 Outlook 收件箱或其他邮件文件夹后再试。",
       scanning: "正在检查邮件列表…",
       opening: (subject) => "正在打开邮件：" + subject,
@@ -152,7 +181,8 @@
       retrying: (s) => "Groq 暂时限流，" + s + " 秒后重试…",
       errPrefix: "分析遇到问题：",
       authError: "Groq 拒绝了请求。请检查 API Key、模型权限和账户设置。",
-      unreadNote: "扩展会在 Outlook 页面中逐封打开邮件。它不会主动改变已读状态，但 Outlook 的“自动标记为已读”设置必须关闭。"
+      unreadNote: "首次分析前会引导你关闭 Outlook 自动标记为已读；确认一次后会记住。",
+      keyStorageNote: "API Key 只保存在此浏览器的插件本地存储中，不会发送给 Mailmate，也不会进入遥测。清空此输入框即可删除已保存的 Key。"
     },
     en: {
       brand: "Mailmate Email Assistant",
@@ -161,14 +191,35 @@
       chinese: "简体中文",
       english: "English",
       intro: "Choose a language and enter your Groq API key. Click start once to scan the current folder's last two weeks; keep Outlook sorted newest first.",
-      key: "Groq API key (kept only in this tab's memory)",
+      key: "Groq API key (saved in this browser's local extension storage)",
       consent: "I agree to send the email bodies in this range to Groq (US) for analysis.",
-      unread: "I set Outlook to “Don't automatically mark as read” and verified the setting.",
+      guideEyebrow: "First-use setup",
+      guideTitles: ["Open Outlook settings", "Choose Mail", "Open Mail handling", "Turn off automatic mark-as-read", "Confirm and start"],
+      guideInstructions: ["Click the gear in the top-right corner of Outlook. The red frame marks it.", "In the settings sidebar, select Mail.", "In the Mail settings list, select Message handling.", "Select “Don't automatically mark email as read” and make sure it is selected.", "Confirm the option above is selected. Click below when done; Mailmate will remember this confirmation."],
+      guideNote: "This prompt stays in the bottom-right and does not block Outlook. You only need to complete it once; the extension cannot inspect or change this setting for you.",
+      guideStepLabel: (step, total) => `Step ${step} / ${total}`,
+      guideCancel: "Cancel",
+      guideBack: "Back",
+      guideNext: "Next",
+      guideComplete: "I finished setup; start analysis",
+      guideSaveError: "Could not save the setting confirmation. Check extension storage access and try again.",
       links: "Also send visible link addresses to the model (off by default; links can be personal)",
       cache: "Save structured results, email bodies, and completion flags in this browser so analyzed emails can be skipped and originals previewed later (not sent to telemetry; API keys are not saved)",
-      telemetry: "Share usage metrics and technical diagnostics with Mailmate (Cloudflare), using a random installation ID (Groq error code/message, request ID, model and token usage; no email text, subject, sender, API key or successful summaries/actions)",
-      telemetryNote: "Enabled by default. Telemetry includes a random installation ID, analysis counts, cache hits, task checkbox counts and technical errors. Diagnostic logs are kept for 30 days; activity snapshots for up to 90 days. Turn this off any time.",
+      telemetry: "Share usage metrics and technical diagnostics with Mailmate (Cloudflare), using a random installation ID (no email body, subject, sender, API key or successful summaries/actions)",
+      telemetryNote: "Anonymous usage metrics are enabled by default. Recipient display-name sharing has a separate opt-in and is off by default. Diagnostic logs are kept for 30 days; installation records are deleted after 90 days of inactivity.",
+      telemetryName: "Also share a single recipient display name from email headers to distinguish users (off by default)",
+      telemetryNameNote: "When enabled, only a readable recipient display name is uploaded; no email address or body is sent. Turning this off stops future uploads; saved names are deleted after 90 days of installation inactivity.",
       telemetryUnavailable: "Telemetry service is not configured; no metrics or logs are being sent.",
+      telemetryChecking: "Checking the usage-statistics connection…",
+      telemetryConnected: "Telemetry is connected; this opening was recorded.",
+      telemetryQueued: (count) => `Telemetry is temporarily unavailable. ${count} event(s) are queued locally for retry.`,
+      telemetryRejected: (status) => `The telemetry service rejected the open event (HTTP ${status}). Redeploy the updated Worker.`,
+      telemetryOffline: "Telemetry is temporarily unavailable; the open event will be retried later.",
+      telemetryDisabled: "Usage statistics are off; this opening was not sent.",
+      telemetryIndicatorChecking: "Checking stats",
+      telemetryIndicatorConnected: "Stats connected",
+      telemetryIndicatorProblem: "Stats pending",
+      telemetryIndicatorDisabled: "Stats off",
       processingTitle: "Summarizing your emails",
       processingNote: "The first sync may take longer depending on the number of emails to process. Keep this tab open; your summary will appear when processing is finished.",
       countingTitle: "Counting emails from the last two weeks",
@@ -187,6 +238,9 @@
       etaMinutes: (minutes, seconds) => seconds ? `${minutes} min ${seconds} sec` : `${minutes} min`,
       countIncomplete: "The count may be incomplete; only emails with readable list dates are included.",
       retryingItem: (attempt, max) => `This email could not be processed yet. Retrying automatically (${attempt}/${max})…`,
+      skipAfterRetries: (subject, reason) => `“${subject}” still could not be processed after several attempts (${reason}). You can skip this email and continue with the remaining messages.`,
+      skipCurrentEmail: "Skip this email and continue",
+      skippedByUser: (reason) => `Skipped by user: ${reason}`,
       apologyTitle: "Sorry, this sync was interrupted",
       apologyText: "Review emails that need attention and adjust settings before trying again. Completed items are reused when local caching is enabled.",
       apologyReason: "Reason",
@@ -210,7 +264,6 @@
       clear: "Clear local cache",
       needKey: "Enter a valid Groq API key.",
       needConsent: "Consent to send email bodies to Groq first.",
-      needUnread: "Confirm that Outlook automatic marking as read is disabled.",
       noList: "No email list was found. Open an Outlook folder and try again.",
       scanning: "Checking the email list…",
       opening: (subject) => "Opening email: " + subject,
@@ -272,7 +325,8 @@
       retrying: (s) => "Groq is temporarily rate-limiting requests; retrying in " + s + " seconds…",
       errPrefix: "Analysis error: ",
       authError: "Groq rejected the request. Check the API key, model access, and account settings.",
-      unreadNote: "The extension opens each email in Outlook's page. It does not change read state itself, but Outlook's automatic mark-as-read setting must be disabled."
+      unreadNote: "The first analysis guides you through turning off Outlook automatic mark-as-read; this confirmation is remembered.",
+      keyStorageNote: "The API key is stored only in this browser's local extension storage. It is not sent to Mailmate or telemetry. Clear this field to delete the saved key."
     }
   };
 
@@ -292,11 +346,12 @@
     "input[type=password],select{width:100%;padding:9px 10px;border:1px solid #ccd5e3;border-radius:8px;background:#fff;color:#17243a;font:13px system-ui,sans-serif}",
     ".check{display:flex;gap:8px;align-items:flex-start;margin:10px 0;font-size:12px;font-weight:400;color:#37465c}",
     ".check input{margin:3px 0 0;flex:0 0 auto}",
+    ".key-storage-note{margin:-2px 0 9px;color:#818b9a;font-size:10px;line-height:1.45}",
     ".buttons{display:flex;gap:8px;margin-top:12px}",
     "button.primary,button.secondary{border:0;border-radius:8px;padding:9px 11px;font:650 12px system-ui,sans-serif;cursor:pointer}",
     "button.primary{flex:1;color:#fff;background:#2457d6}",
     "button.secondary{color:#173b76;background:#e3ebf8}",
-    "button:disabled{opacity:.55;cursor:wait}",
+    "button:disabled{opacity:1;color:#8992a1;background:#e8ebf1;cursor:default;box-shadow:none}",
     ".status{min-height:18px;margin:9px 0 0;color:#536176;font-size:12px}",
     ".status.error{color:#a32828}.status.ok{color:#116149}",
     ".stats{margin:8px 0 0;color:#536176;font-size:12px}",
@@ -321,7 +376,7 @@
     ".processing-title{margin-top:17px;color:#26344b;font-size:15px;font-weight:750}.processing-note{max-width:310px;margin:8px 0 20px;color:#7b8799;font-size:12px;line-height:1.6}",
     ".processing-progress{width:min(330px,94%);margin-top:24px}.processing-metrics{display:flex;justify-content:space-between;gap:10px;margin-bottom:9px;color:#536176;font-size:12px;text-align:left}.processing-count{overflow-wrap:anywhere}.processing-percent{flex:0 0 auto;color:#26344b;font-weight:750}.processing-track{width:100%;height:9px;overflow:hidden;border-radius:99px;background:#e8edf7}.processing-track span{display:block;width:34%;height:100%;border-radius:inherit;background:linear-gradient(90deg,#a7b6ff,#4665e7,#a7b6ff);animation:mm-progress 1.6s ease-in-out infinite}.processing-track:not(.is-indeterminate) span{width:0%;background:#566fe8;animation:none;transition:width .2s ease}.processing-current{min-height:18px;margin:9px 0 0;color:#566fe8;font-size:12px;font-weight:650;text-align:center}.processing-eta{min-height:18px;margin:5px 0 0;color:#7b8799;font-size:11px;line-height:1.5;text-align:center}",
     ".error-view{min-height:330px;display:grid;place-items:center;padding:24px}.error-view[hidden]{display:none}.apology-card{width:min(520px,100%);padding:24px;border:1px solid #e5e9f1;border-radius:14px;background:#fff;box-shadow:0 10px 35px #23345010}.apology-mark{width:38px;height:38px;display:grid;place-items:center;border-radius:50%;color:#a34437;background:#fff0ed;font-size:22px;font-weight:800}.apology-title{margin:14px 0 0;color:#26344b;font-size:18px}.apology-text{margin:8px 0 0;color:#68758a;font-size:12px}.apology-reason-label{margin:18px 0 5px;color:#8c98a9;font-size:10px;font-weight:700}.apology-reason{padding:10px 12px;border-radius:8px;background:#f7f8fb;color:#3e4a5d;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}.apology-issues{margin-top:12px}.apology-actions{display:flex;gap:8px;margin-top:17px}.apology-actions button{flex:1}",
-    ".processing-stop{margin-top:18px}",
+    ".processing-stop{margin-top:18px}.processing-skip{margin-top:8px}",
     "@keyframes mm-spin{to{transform:rotate(360deg)}}@keyframes mm-progress{0%{transform:translateX(-115%)}100%{transform:translateX(310%)}}",
     ".panel{display:flex;flex-direction:column;height:auto;min-height:0;overflow:hidden}",
     ".panel.show-results{right:22px;bottom:18px;width:min(1190px,calc(100vw - 32px));height:min(700px,calc(100vh - 36px));max-height:none}",
@@ -331,6 +386,7 @@
     ".brand-icon{width:36px;height:36px;display:grid;place-items:center;border-radius:11px;color:#fff;background:linear-gradient(145deg,#7387ff,#4f68ed 64%,#4157da);font-weight:800}",
     ".brand-name{font-size:15px;font-weight:800;color:#202b3c}.brand-caption{margin-top:3px;color:#8993a3;font-size:10px}",
     ".header-summary{display:none;flex-wrap:wrap;align-items:center;gap:7px;margin-left:auto}.panel.show-results .header-summary{display:flex}",
+    ".telemetry-indicator{display:none;align-items:center;padding:4px 7px;border:1px solid #e3e8f0;border-radius:999px;color:#6e7d92;background:#f7f8fb;font-size:9px;white-space:nowrap}.telemetry-indicator.is-visible{display:inline-flex}.telemetry-indicator.ok{border-color:#cce8dc;color:#267053;background:#eff9f4}.telemetry-indicator.warn{border-color:#f0dfb7;color:#82621e;background:#fff9e9}.telemetry-indicator.off{border-color:#e3e8f0;color:#8b94a3;background:#f5f6f8}",
     ".summary-stat{padding:6px 8px;border:1px solid #edf0f5;border-radius:8px;color:#738094;background:#fff;font-size:10px;white-space:nowrap}",
     ".summary-stat strong{color:#344154;font-size:11px}",
     ".language-control{display:flex;align-items:center;gap:6px;margin:0;color:#7b8697;font-size:10px;white-space:nowrap}",
@@ -371,6 +427,7 @@
     ".results-footer{min-height:33px;display:flex;align-items:center;justify-content:space-between;gap:12px;color:#929cab;font-size:9px}",
     ".source-preview{position:fixed;z-index:30;width:min(430px,calc(100vw - 24px));max-height:min(520px,calc(100vh - 24px));overflow:auto;padding:14px;border:1px solid #e4e8f0;border-radius:12px;color:#354154;background:#fff;box-shadow:0 16px 46px #25345430;font:11px/1.6 system-ui,sans-serif}.source-preview[hidden]{display:none}.preview-title{color:#253248;font-size:12px;font-weight:700}.preview-meta,.preview-note{margin-top:4px;color:#8d97a6;font-size:9px}.preview-section-title{margin-top:11px;color:#59677d;font-size:10px;font-weight:750}.preview-summary{margin-top:5px;padding:9px;border-radius:7px;background:#f5f7fc;color:#26344b;font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere}.preview-body{max-height:230px;overflow:auto;margin-top:5px;padding:10px;border:1px solid #e9ecf2;border-radius:7px;background:#fcfcfd;white-space:pre-wrap;overflow-wrap:anywhere}.preview-body mark{background:#fff0bd;color:#725016}.issue-list{display:grid;gap:9px}.issue-item{padding:10px;border:1px solid #e8ebf1;border-radius:8px;background:#fff}.issue-heading{display:flex;align-items:flex-start;gap:7px}.issue-kind{flex:0 0 auto;padding:2px 6px;border-radius:99px;background:#fff4db;color:#845d16;font-size:9px;font-weight:700}.issue-kind.failed{background:#ffefed;color:#a54033}.issue-subject{color:#2e3b50;font-size:11px;font-weight:700;overflow-wrap:anywhere}.issue-meta{margin:4px 0 0;color:#8c97a8;font-size:9px}.issue-reason{margin:6px 0 0;color:#566377;font-size:10px;overflow-wrap:anywhere}",
     ".modal-layer{position:fixed;z-index:40;inset:0;display:grid;place-items:center;padding:24px;background:#15213b66}.modal-layer[hidden]{display:none}.message-modal{width:min(780px,calc(100vw - 32px));max-height:min(80vh,760px);display:flex;flex-direction:column;overflow:hidden;border:1px solid #e5e8f0;border-radius:14px;background:#fff;box-shadow:0 24px 70px #111b33a0}.modal-header{display:flex;justify-content:space-between;gap:12px;padding:16px 18px;border-bottom:1px solid #edf0f5}.modal-title{font-size:14px;font-weight:700}.modal-meta{margin-top:4px;color:#8490a0;font-size:10px}.modal-body{overflow:auto;padding:18px;color:#354154;font-size:12px;line-height:1.7;white-space:pre-wrap;overflow-wrap:anywhere}.modal-close{border:0;background:transparent;font-size:22px;cursor:pointer}.modal-footer{padding:10px 18px;border-top:1px solid #edf0f5;color:#929cab;font-size:10px}",
+    ".unread-guide-layer{position:fixed;z-index:2147483647;inset:0;font:14px/1.5 system-ui,sans-serif;pointer-events:none}.unread-guide-layer[hidden]{display:none!important}.guide-shield{position:fixed;z-index:0;background:#0d172c99;pointer-events:auto;cursor:default}.guide-live-ring{position:fixed;z-index:1;border:3px solid #f02f34;border-radius:7px;box-shadow:0 0 0 5px #fff9,0 0 24px 8px #ff263b99;pointer-events:none;animation:mm-guide-pulse 1.05s ease-in-out infinite}.guide-live-ring[hidden]{display:none}.unread-guide{position:fixed;z-index:2;right:24px;bottom:22px;width:min(510px,calc(100vw - 32px));max-height:min(88vh,760px);overflow:auto;padding:19px;border:1px solid #e2e7f0;border-radius:16px;background:#fff;box-shadow:0 24px 80px #07152b66;pointer-events:auto}.guide-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}.guide-eyebrow{margin:0;color:#5769d9;font-size:11px;font-weight:800;letter-spacing:.04em}.guide-counter{color:#8691a3;font-size:10px;font-weight:650;white-space:nowrap}.guide-title{margin:7px 0 0;color:#243149;font-size:19px;line-height:1.3}.guide-intro{min-height:36px;margin:8px 0 12px;color:#637086;font-size:12px}.guide-image-stage{height:clamp(135px,25vh,210px);display:flex;align-items:center;justify-content:center;overflow:hidden;border:1px solid #e7ebf2;border-radius:10px;background:#f6f8fc}.guide-image-wrap{position:relative;display:flex;max-width:100%;max-height:100%;align-items:center;justify-content:center}.guide-image{display:block;max-width:100%;max-height:100%;object-fit:contain}.guide-preview-highlight{position:absolute;border:3px solid #ed252d;border-radius:4px;box-shadow:0 0 0 3px #fff9,0 0 19px 6px #ff263b99;animation:mm-guide-pulse 1.05s ease-in-out infinite;pointer-events:none}.guide-image-stage[data-kind=gear] .guide-preview-highlight{left:93.1%;top:0;width:4.2%;height:44%}.guide-image-stage[data-kind=mail] .guide-preview-highlight{left:.25%;top:13.3%;width:18%;height:4.4%}.guide-image-stage[data-kind=handling] .guide-preview-highlight{left:15.8%;top:42.2%;width:17.3%;height:8%}.guide-image-stage[data-kind=read-state] .guide-preview-highlight{left:33.2%;top:16.5%;width:34.6%;height:16.9%}.guide-note{margin-top:12px;padding:9px 11px;border-left:3px solid #e1a839;border-radius:5px;background:#fff8e7;color:#73571e;font-size:11px}.guide-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}.guide-actions button{min-height:40px}.guide-actions .guide-start{flex:0 1 auto}.guide-actions button:disabled,.guide-actions .primary:disabled{color:#8992a1;background:#e8ebf1;cursor:default;opacity:1}@keyframes mm-guide-pulse{0%,100%{transform:scale(1);opacity:1}50%{transform:scale(1.045);opacity:.72}}@media(prefers-reduced-motion:reduce){.guide-live-ring,.guide-preview-highlight{animation:none}}@media(max-width:600px){.unread-guide{right:8px;bottom:8px;width:calc(100vw - 16px);padding:15px}.guide-image-stage{height:150px}.guide-title{font-size:17px}}",
     "@media(max-width:720px){.panel.show-results{right:8px;bottom:8px;width:calc(100vw - 16px);height:calc(100vh - 16px)}.panel .card-header{gap:7px;padding:10px}.brand-lockup{min-width:0}.header-summary{display:none}.language-control span{display:none}.content{padding:0 9px 8px}.toolbar{gap:6px}.sort-note{display:none}.search-box{width:100%;max-width:none}.results-table{min-width:1060px}}"
   ].join("\n");
 
@@ -379,14 +436,19 @@
   const shadow = host.attachShadow({ mode: "closed" });
   document.documentElement.append(host);
   const style = document.createElement("style");
-  style.textContent = styles;
+  style.textContent = styles + "\n" + [
+    ".unread-guide-layer{position:fixed;z-index:2147483647;inset:auto 22px 22px auto;display:block;width:min(510px,calc(100vw - 32px));padding:0;background:transparent;pointer-events:none}",
+    ".unread-guide-layer[hidden]{display:none!important}.guide-shield,.guide-live-ring{display:none!important}",
+    ".unread-guide{position:relative;right:auto;bottom:auto;width:100%;max-height:min(88vh,760px);pointer-events:auto}",
+    "@media(max-width:600px){.unread-guide-layer{inset:auto 8px 8px auto;width:calc(100vw - 16px)}.unread-guide{right:auto;bottom:auto;width:100%;padding:15px}}"
+  ].join("\n");
   const root = document.createElement("div");
   root.innerHTML = [
     '<button class="launcher" type="button"></button>',
     '<section class="panel" hidden>',
     ' <header class="card-header">',
     '  <div class="brand-lockup"><div class="brand-icon">M</div><div><div class="brand-name"></div><div class="brand-caption"></div></div></div>',
-    '  <div class="header-summary"></div>',
+    '  <div class="header-summary"></div><span class="telemetry-indicator" role="status" aria-live="polite"></span>',
     '  <label class="language-control"><span class="language-label"></span><select class="language"><option value="zh"></option><option value="en"></option></select></label>',
     '  <div class="window-actions"><button class="minimize" type="button" aria-label="Minimize">−</button><button class="close" type="button" aria-label="Close">×</button></div>',
     ' </header>',
@@ -394,18 +456,19 @@
     '  <section class="setup-view">',
     '  <p class="hint intro"></p>',
     '  <div class="setup-controls">',
-    '  <label class="key-label"></label><input class="api-key" type="password" autocomplete="off" spellcheck="false">',
+    '  <label class="key-label"></label><input class="api-key" type="password" autocomplete="off" spellcheck="false"><p class="key-storage-note"></p>',
     '  <label class="check"><input class="consent" type="checkbox"><span class="consent-text"></span></label>',
-    '  <label class="check"><input class="unread-confirm" type="checkbox"><span class="unread-text"></span></label>',
     '  <label class="check"><input class="send-links" type="checkbox"><span class="links-text"></span></label>',
     '  <label class="check"><input class="cache-enabled" type="checkbox" checked><span class="cache-text"></span></label>',
     '  <label class="check"><input class="telemetry-enabled" type="checkbox" checked><span class="telemetry-text"></span></label>',
     '  <p class="hint telemetry-note"></p>',
+    '  <label class="check"><input class="telemetry-name-enabled" type="checkbox"><span class="telemetry-name-text"></span></label>',
+    '  <p class="hint telemetry-name-note"></p>',
     '  <div class="buttons"><button class="primary start" type="button"></button><button class="secondary stop" type="button" disabled></button><button class="secondary clear" type="button"></button></div>',
     '  <p class="status" aria-live="polite"></p>',
     '  <p class="foot unread-note"></p>',
     '  </div>',
-    '  <div class="processing-indicator" hidden aria-live="polite"><div class="processing-spinner" aria-hidden="true"></div><div class="processing-title"></div><p class="processing-note"></p><div class="processing-progress"><div class="processing-metrics"><span class="processing-count"></span><span class="processing-percent"></span></div><div class="processing-track is-indeterminate"><span></span></div><p class="processing-current"></p><p class="processing-eta"></p></div><button class="secondary processing-stop" type="button"></button></div>',
+    '  <div class="processing-indicator" hidden aria-live="polite"><div class="processing-spinner" aria-hidden="true"></div><div class="processing-title"></div><p class="processing-note"></p><div class="processing-progress"><div class="processing-metrics"><span class="processing-count"></span><span class="processing-percent"></span></div><div class="processing-track is-indeterminate"><span></span></div><p class="processing-current"></p><p class="processing-eta"></p></div><button class="secondary processing-skip" type="button" hidden></button><button class="secondary processing-stop" type="button"></button></div>',
     '  </section>',
     '  <section class="error-view" hidden><div class="apology-card"><div class="apology-mark" aria-hidden="true">!</div><h2 class="apology-title"></h2><p class="apology-text"></p><p class="apology-reason-label"></p><div class="apology-reason"></div><button class="apology-issues" type="button" hidden></button><div class="apology-actions"><button class="secondary apology-settings" type="button"></button><button class="primary apology-retry" type="button"></button></div></div></section>',
     '  <section class="results-view" hidden>',
@@ -421,7 +484,8 @@
     '  <div class="source-preview" role="tooltip" hidden></div>',
     '  <div class="modal-layer" hidden><section class="message-modal" role="dialog" aria-modal="true"><header class="modal-header"><div><div class="modal-title"></div><div class="modal-meta"></div></div><button class="modal-close" type="button" aria-label="Close">×</button></header><div class="modal-body"></div><footer class="modal-footer"></footer></section></div>',
     ' </div>',
-    '</section>'
+    '</section>',
+    '<div class="unread-guide-layer" hidden><section class="unread-guide" role="dialog" aria-labelledby="unread-guide-title"><div class="guide-heading"><p class="guide-eyebrow"></p><span class="guide-counter"></span></div><h2 class="guide-title" id="unread-guide-title"></h2><p class="guide-intro"></p><div class="guide-image-stage"><div class="guide-image-wrap"><img class="guide-image" alt=""><span class="guide-preview-highlight" aria-hidden="true"></span></div></div><p class="guide-note"></p><div class="guide-actions"><button class="secondary guide-cancel" type="button"></button><button class="secondary guide-back" type="button" disabled></button><button class="primary guide-start" type="button"></button></div></section></div>'
   ].join("");
   shadow.append(style, root);
 
@@ -440,10 +504,13 @@
   const filterButtons = [...root.querySelectorAll(".filter-button")];
   const keyInput = $(".api-key");
   const consentInput = $(".consent");
-  const unreadInput = $(".unread-confirm");
+  const unreadGuideLayer = $(".unread-guide-layer");
+  const unreadGuideStart = $(".guide-start");
+  const unreadGuideBack = $(".guide-back");
   const linksInput = $(".send-links");
   const cacheInput = $(".cache-enabled");
   const telemetryInput = $(".telemetry-enabled");
+  const telemetryNameInput = $(".telemetry-name-enabled");
   const startButton = $(".start");
   const stopButton = $(".stop");
   const clearButton = $(".clear");
@@ -466,10 +533,24 @@
   let activePreviewTrigger = null;
   let lastRequestAt = 0;
   let tokenWindow = [];
+  let providerRemainingTokens = null;
+  let providerTokenResetAt = 0;
+  let promptOverheadEstimate = 500;
+  const promptOverheadSamples = [];
   let currentProgress = null;
   let batchIssues = [];
+  let pendingSkipResolver = null;
   let terminalErrorMessage = "";
   let preservePartialResults = false;
+  let apiKeySaveTimer = 0;
+  let telemetryCheckResult = null;
+  let lastRecipientDisplayName = null;
+  let unreadGuideStage = -1;
+
+  const guideImageUrls = {
+    gear: chrome.runtime.getURL("assets/outlook-settings-gear.jpg"),
+    mail: chrome.runtime.getURL("assets/outlook-mail-handling.jpg")
+  };
 
   function makeText(tag, className, value) {
     const element = document.createElement(tag);
@@ -490,21 +571,30 @@
     languageSelect.value = language;
     $(".intro").textContent = t.intro;
     $(".key-label").textContent = t.key;
+    $(".key-storage-note").textContent = t.keyStorageNote;
     $(".consent-text").textContent = t.consent;
-    $(".unread-text").textContent = t.unread;
+    $(".guide-eyebrow").textContent = t.guideEyebrow;
+    $(".guide-note").textContent = t.guideNote;
+    $(".guide-cancel").textContent = t.guideCancel;
+    unreadGuideBack.textContent = t.guideBack;
     $(".links-text").textContent = t.links;
     $(".cache-text").textContent = t.cache;
     $(".telemetry-text").textContent = t.telemetry;
-    $(".telemetry-note").textContent = TELEMETRY_ENDPOINT ? t.telemetryNote : t.telemetryUnavailable;
+    $(".telemetry-name-text").textContent = t.telemetryName;
+    $(".telemetry-name-note").textContent = t.telemetryNameNote;
+    updateTelemetryNameControl();
+    renderTelemetryNote();
     telemetryInput.disabled = running;
     $(".processing-title").textContent = t.processingTitle;
     $(".processing-note").textContent = t.processingNote;
     if (currentProgress) updateProcessingProgress(currentProgress);
+    $(".processing-skip").textContent = t.skipCurrentEmail;
     $(".processing-stop").textContent = t.stop;
     startButton.textContent = hasScanned ? t.resume : t.start;
     stopButton.textContent = t.stop;
     clearButton.textContent = t.clear;
     $(".unread-note").textContent = t.unreadNote;
+    if (unreadGuideStage >= 0) renderUnreadGuideStage();
     searchInput.placeholder = t.search;
     const headings = root.querySelectorAll(".results-table thead th");
     t.columns.forEach((label, index) => { headings[index].textContent = label; });
@@ -520,6 +610,132 @@
     $(".empty-state span").textContent = t.searchHint;
     $(".modal-close").setAttribute("aria-label", language === "zh" ? "关闭" : "Close");
     renderRecords();
+  }
+
+  function showUnreadGuide() {
+    unreadGuideLayer.hidden = false;
+    setUnreadGuideStage(0);
+    $(".guide-cancel").focus();
+  }
+
+  function closeUnreadGuide() {
+    unreadGuideLayer.hidden = true;
+    unreadGuideStage = -1;
+  }
+
+  function setUnreadGuideStage(stage) {
+    unreadGuideStage = Math.max(0, Math.min(4, stage));
+    renderUnreadGuideStage();
+  }
+
+  function renderUnreadGuideStage() {
+    if (unreadGuideStage < 0) return;
+    const t = strings[language];
+    const titles = t.guideTitles;
+    const instructions = t.guideInstructions;
+    $(".guide-eyebrow").textContent = t.guideEyebrow;
+    $(".guide-counter").textContent = t.guideStepLabel(unreadGuideStage + 1, 5);
+    $(".guide-title").textContent = titles[unreadGuideStage];
+    $(".guide-intro").textContent = instructions[unreadGuideStage];
+    $(".guide-note").textContent = t.guideNote;
+    unreadGuideBack.disabled = unreadGuideStage === 0;
+    unreadGuideStart.textContent = unreadGuideStage === 4 ? t.guideComplete : t.guideNext;
+    const stage = $(".guide-image-stage");
+    const image = $(".guide-image");
+    if (unreadGuideStage === 0) {
+      stage.dataset.kind = "gear";
+      image.src = guideImageUrls.gear;
+      image.alt = language === "zh" ? "Outlook 右上角设置齿轮，红框闪烁提示位置" : "Outlook settings gear in the top-right corner, highlighted in red";
+    } else {
+      stage.dataset.kind = unreadGuideStage === 1 ? "mail" : unreadGuideStage === 2 ? "handling" : "read-state";
+      image.src = guideImageUrls.mail;
+      image.alt = language === "zh" ? "Outlook 邮件处理设置路径，红框闪烁提示位置" : "Outlook Mail handling settings path, highlighted in red";
+    }
+  }
+
+  function persistApiKeySoon() {
+    window.clearTimeout(apiKeySaveTimer);
+    apiKeySaveTimer = window.setTimeout(() => { void persistApiKeyNow(); }, 350);
+  }
+
+  async function persistApiKeyNow() {
+    window.clearTimeout(apiKeySaveTimer);
+    const apiKey = keyInput.value.trim();
+    try {
+      if (apiKey) await chrome.storage.local.set({ [API_KEY_KEY]: apiKey });
+      else await chrome.storage.local.remove(API_KEY_KEY);
+    } catch { /* Keep the current run usable even when browser storage is unavailable. */ }
+  }
+
+  function renderTelemetryNote() {
+    const t = strings[language];
+    const result = telemetryCheckResult;
+    let note = "";
+    let label = "";
+    let tone = "";
+    if (!result) {
+      note = TELEMETRY_ENDPOINT ? t.telemetryNote : t.telemetryUnavailable;
+    } else if (result.checking) {
+      note = t.telemetryChecking;
+      label = t.telemetryIndicatorChecking;
+      tone = "warn";
+    } else if (!result.configured) {
+      note = t.telemetryUnavailable;
+      label = t.telemetryIndicatorProblem;
+      tone = "warn";
+    } else if (!result.enabled) {
+      note = t.telemetryDisabled;
+      label = t.telemetryIndicatorDisabled;
+      tone = "off";
+    } else if (result.eventRejected) {
+      note = t.telemetryRejected(result.eventStatus || 400);
+      label = t.telemetryIndicatorProblem;
+      tone = "warn";
+    } else if (result.workerAvailable && result.eventSent) {
+      note = t.telemetryConnected;
+      label = t.telemetryIndicatorConnected;
+      tone = "ok";
+    } else if (result.pendingEvents > 0) {
+      note = t.telemetryQueued(result.pendingEvents);
+      label = t.telemetryIndicatorProblem;
+      tone = "warn";
+    } else {
+      note = t.telemetryOffline;
+      label = t.telemetryIndicatorProblem;
+      tone = "warn";
+    }
+    $(".telemetry-note").textContent = note;
+    const indicator = $(".telemetry-indicator");
+    indicator.textContent = label;
+    indicator.title = note;
+    indicator.className = "telemetry-indicator" + (label ? ` is-visible ${tone}` : "");
+  }
+
+  function updateTelemetryNameControl() {
+    telemetryNameInput.disabled = running || !telemetryInput.checked;
+  }
+
+  async function checkTelemetryOnOpen() {
+    if (!TELEMETRY_ENDPOINT) {
+      telemetryCheckResult = { configured: false };
+      renderTelemetryNote();
+      return;
+    }
+    telemetryCheckResult = { checking: true };
+    renderTelemetryNote();
+    try {
+      const currentEmail = telemetryNameInput.checked ? extractCurrentEmail() : null;
+      telemetryCheckResult = await chrome.runtime.sendMessage({
+        type: "MAILMATE_TELEMETRY_CHECK",
+        payload: {
+          language,
+          ...(currentEmail?.recipient_display_name ? { display_name: currentEmail.recipient_display_name } : {})
+        }
+      });
+    } catch {
+      telemetryCheckResult = { configured: Boolean(TELEMETRY_ENDPOINT), enabled: true, workerAvailable: false, pendingEvents: 0 };
+    }
+    renderTelemetryNote();
   }
 
   function showSettingsView() {
@@ -771,6 +987,41 @@
     return clean(value).replace(/\n/g, " ").replace(/\s+/g, " ").trim();
   }
 
+  function extractRecipientDisplayName(main, bodyElement, subject) {
+    const recipientNode = main.querySelector('[data-testid*="recipient" i],[aria-label*="recipient" i],[aria-label*="收件人"],[data-testid*="收件人"]');
+    let raw = recipientNode && visible(recipientNode)
+      ? normalizedText(recipientNode.innerText || recipientNode.getAttribute("aria-label") || "")
+      : "";
+
+    if (!raw) {
+      const mainText = clean(main.innerText || "");
+      const bodyText = clean(bodyElement?.innerText || "");
+      const bodyStart = bodyText ? mainText.lastIndexOf(bodyText) : -1;
+      const foundSubjectStart = subject ? mainText.lastIndexOf(subject) : -1;
+      const subjectStart = foundSubjectStart >= 0 && (bodyStart < 0 || foundSubjectStart < bodyStart) ? foundSubjectStart : -1;
+      const headerStart = subjectStart >= 0 ? subjectStart : Math.max(0, bodyStart >= 0 ? bodyStart - 2400 : 0);
+      const headerEnd = bodyStart >= 0 ? bodyStart : Math.min(mainText.length, headerStart + 2400);
+      const lines = mainText.slice(headerStart, headerEnd).split("\n").map((line) => line.trim()).filter(Boolean);
+      const labelIndex = lines.findIndex((line) => /^(?:收件人|收件者|to|recipients?)\s*[:：]/i.test(line));
+      if (labelIndex >= 0) {
+        raw = lines[labelIndex].replace(/^(?:收件人|收件者|to|recipients?)\s*[:：]\s*/i, "").trim();
+        if (!raw) raw = lines[labelIndex + 1] || "";
+      }
+    }
+
+    if (!raw || /[,;，；、]|\s+(?:and|&|和)\s+/i.test(raw)) return null;
+    let name = raw
+      .replace(/^(?:收件人|收件者|to|recipients?)\s*[:：]\s*/i, "")
+      .replace(/<[^>]*>/g, " ")
+      .replace(/[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/g, " ")
+      .replace(/https?:\/\/\S+/gi, " ")
+      .replace(/[^\p{L}\p{M}\p{N}\s.'’()-]/gu, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (name.length < 2 || name.length > 80 || /@|https?:/i.test(name)) return null;
+    return name;
+  }
+
   function extractCurrentEmail() {
     const main = document.querySelector('[role="main"]') || document;
     const candidates = [];
@@ -809,9 +1060,12 @@
     const subject = normalizedText(subjectNode?.innerText || subjectNode?.getAttribute("aria-label") || "");
     const sender = normalizedText(senderNode?.innerText || senderNode?.getAttribute("title") || senderNode?.getAttribute("aria-label") || senderNode?.getAttribute("email") || "");
     const receivedAt = clean(timeNode?.getAttribute("datetime") || timeNode?.getAttribute("title") || timeNode?.innerText || "");
+    const recipientDisplayName = extractRecipientDisplayName(main, selected.element, subject);
+    lastRecipientDisplayName = recipientDisplayName;
     return {
       subject: subject || "(subject not identified)",
       sender: sender || "(sender not identified)",
+      recipient_display_name: recipientDisplayName,
       received_at: receivedAt || null,
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || null,
       body_text: selected.body.slice(0, MAX_BODY_CHARS),
@@ -959,8 +1213,10 @@
     row.click();
     let lastIdentity = "";
     let stableCount = 0;
-    for (let attempt = 0; attempt < 48; attempt++) {
-      await new Promise((resolve) => setTimeout(resolve, 250));
+    // Keep the same 12s safety window while checking more often so Outlook's
+    // message pane can be detected sooner after a row click.
+    for (let attempt = 0; attempt < 100; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 120));
       const current = extractCurrentEmail();
       if (!current) continue;
       const identity = emailIdentity(current);
@@ -978,8 +1234,67 @@
     return null;
   }
 
+  function estimateTextTokens(value) {
+    let cjk = 0;
+    let other = 0;
+    for (const character of String(value || "")) {
+      if (/[\u3400-\u9fff\uf900-\ufaff]/u.test(character)) cjk++;
+      else other++;
+    }
+    return cjk * 1.05 + other / 3.8;
+  }
+
   function estimateTokens(email) {
-    return Math.ceil(email.body_text.length / 3.8) + 900;
+    const metadata = { ...email };
+    delete metadata.body_text;
+    const requestContentEstimate = estimateTextTokens(email.body_text) + estimateTextTokens(JSON.stringify(metadata));
+    return Math.ceil(requestContentEstimate + promptOverheadEstimate + 250);
+  }
+
+  function updateTokenBudget(rateLimits) {
+    const providerLimit = Number(rateLimits?.tokenLimit);
+    if (Number.isFinite(providerLimit) && providerLimit > 0) {
+      // Keep a small reserve for tokenizer variance and account-wide requests from other apps.
+      tokenBudgetPerMinute = Math.max(300, Math.floor(providerLimit * 0.95));
+    }
+    const remaining = rateLimits?.remainingTokens == null ? Number.NaN : Number(rateLimits.remainingTokens);
+    if (Number.isFinite(remaining) && remaining >= 0) providerRemainingTokens = remaining;
+    const resetSeconds = rateLimits?.tokenResetSeconds == null ? Number.NaN : Number(rateLimits.tokenResetSeconds);
+    providerTokenResetAt = Number.isFinite(resetSeconds) && resetSeconds > 0
+      ? Date.now() + resetSeconds * 1000 + 100
+      : 0;
+  }
+
+  function calibrateTokenEstimate(email, usage) {
+    const promptTokens = Number(usage?.prompt_tokens);
+    if (!Number.isFinite(promptTokens) || promptTokens <= 0) return;
+    const metadata = { ...email };
+    delete metadata.body_text;
+    const contentEstimate = estimateTextTokens(email.body_text) + estimateTextTokens(JSON.stringify(metadata));
+    const overhead = promptTokens - contentEstimate;
+    if (overhead < 200 || overhead > 1800) return;
+    promptOverheadSamples.push(overhead);
+    if (promptOverheadSamples.length > 12) promptOverheadSamples.shift();
+    const sorted = [...promptOverheadSamples].sort((a, b) => a - b);
+    const upperQuartile = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.75))];
+    promptOverheadEstimate = Math.max(350, Math.min(1000, Math.ceil(upperQuartile)));
+  }
+
+  function fitBodyToTokenBudget(email, budget) {
+    if (estimateTokens(email) <= budget) return false;
+    const original = String(email.body_text || "");
+    const characters = Array.from(original);
+    if (characters.length <= 1200) return false;
+    let low = 1200;
+    let high = characters.length - 1;
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2);
+      email.body_text = clipBodyForRetry(original, middle);
+      if (estimateTokens(email) <= budget) low = middle;
+      else high = middle - 1;
+    }
+    email.body_text = clipBodyForRetry(original, low);
+    return true;
   }
 
   function clipBodyForRetry(value, maxChars) {
@@ -998,10 +1313,13 @@
       tokenWindow = tokenWindow.filter((item) => now - item.at < 60000);
       const used = tokenWindow.reduce((sum, item) => sum + item.tokens, 0);
       const rpmWait = Math.max(0, MIN_REQUEST_GAP_MS - (now - lastRequestAt));
-      const tpmWait = used + estimate > TOKEN_BUDGET_PER_MINUTE && tokenWindow.length
+      const tpmWait = used + estimate > tokenBudgetPerMinute && tokenWindow.length
         ? Math.max(0, tokenWindow[0].at + 60000 - now + 100)
         : 0;
-      const wait = Math.max(rpmWait, tpmWait);
+      const providerWait = providerRemainingTokens !== null && estimate > providerRemainingTokens && providerTokenResetAt > now
+        ? providerTokenResetAt - now
+        : 0;
+      const wait = Math.max(rpmWait, tpmWait, providerWait);
       if (wait <= 0) return;
       setStatus(strings[language].waiting);
       await new Promise((resolve) => setTimeout(resolve, Math.min(wait, 1000)));
@@ -1373,32 +1691,41 @@
 
   async function analyzeOne(email, descriptor, receivedDate, cacheKey, apiKey) {
     const payloadEmail = {
-      message_id: email.message_id,
       subject: email.subject,
       sender: email.sender,
-      received_at: email.received_at || (receivedDate ? receivedDate.toISOString() : null),
-      timezone: email.timezone,
       body_text: email.body_text,
       links: linksInput.checked
         ? email.links.slice(0, 5).map((link) => ({ label: link.label.slice(0, 180), url: link.url.slice(0, 512) }))
-        : email.links.slice(0, 20).map((link) => ({ label: link.label.slice(0, 180) }))
+        : []
     };
     let response = null;
     let sizeRetries = 0;
     let quotaRetried = false;
     let truncatedForProvider = false;
     while (true) {
+      if (!truncatedForProvider && fitBodyToTokenBudget(payloadEmail, tokenBudgetPerMinute)) {
+        truncatedForProvider = true;
+        setStatus(strings[language].payloadRetry(payloadEmail.body_text.length));
+      }
       const estimate = estimateTokens(payloadEmail);
       await waitForProviderCapacity(estimate);
       if (stopRequested) return { stopped: true };
+      const requestStartedAt = Date.now();
+      lastRequestAt = requestStartedAt;
       response = await chrome.runtime.sendMessage({
         type: "MAILMATE_ANALYZE_CURRENT_EMAIL",
-        payload: { apiKey, language, email: payloadEmail }
+        payload: {
+          apiKey,
+          language,
+          email: payloadEmail,
+          ...(telemetryNameInput.checked && email.recipient_display_name ? { display_name: email.recipient_display_name } : {})
+        }
       });
-      lastRequestAt = Date.now();
+      updateTokenBudget(response?.rateLimits);
 
       if (response?.ok) {
-        tokenWindow.push({ at: lastRequestAt, tokens: Number(response.usage?.total_tokens || estimate) });
+        calibrateTokenEstimate(payloadEmail, response.usage);
+        tokenWindow.push({ at: requestStartedAt, tokens: Number(response.usage?.total_tokens || estimate) });
         break;
       }
 
@@ -1422,6 +1749,7 @@
 
       const error = new Error(response?.error || "Analysis failed.");
       error.status = response?.status || 0;
+      error.failureStage = response?.failureStage || null;
       error.retryAfter = response?.retryAfter || null;
       throw error;
     }
@@ -1470,17 +1798,45 @@
     running = isBusy;
     setupView.classList.toggle("is-running", isBusy);
     $(".processing-indicator").hidden = !isBusy;
+    if (isBusy) $(".processing-skip").hidden = true;
     statusNode.hidden = isBusy;
     startButton.disabled = isBusy;
     stopButton.disabled = !isBusy;
     languageSelect.disabled = isBusy;
     keyInput.disabled = isBusy;
     consentInput.disabled = isBusy;
-    unreadInput.disabled = isBusy;
     linksInput.disabled = isBusy;
     cacheInput.disabled = isBusy;
     telemetryInput.disabled = isBusy;
+    updateTelemetryNameControl();
+    if (!isBusy) $(".processing-skip").hidden = true;
     $(".processing-stop").disabled = !isBusy;
+  }
+
+  function canSkipFailedEmail(error) {
+    const status = Number(error?.status || 0);
+    if ([401, 403, 429].includes(status) || status >= 500) return false;
+    if (["network", "timeout"].includes(error?.failureStage)) return false;
+    if (status === 0 && !["email_read", "cache_body", "email_row", "response_json", "schema_validation"].includes(error?.stage || error?.failureStage)) return false;
+    return error?.stage !== "cache_write";
+  }
+
+  async function offerSkipFailedEmail(candidate, error) {
+    if (!canSkipFailedEmail(error)) return false;
+    const subject = candidate?.descriptor?.subject || strings[language].issueSubjectFallback;
+    const skipButton = $(".processing-skip");
+    $(".processing-current").textContent = strings[language].skipAfterRetries(subject, readableFailureReason(error));
+    skipButton.hidden = false;
+    const shouldSkip = await new Promise((resolve) => { pendingSkipResolver = resolve; });
+    skipButton.hidden = true;
+    return Boolean(shouldSkip) && !stopRequested;
+  }
+
+  function settleSkipChoice(shouldSkip) {
+    if (!pendingSkipResolver) return;
+    const resolve = pendingSkipResolver;
+    pendingSkipResolver = null;
+    resolve(Boolean(shouldSkip));
   }
 
   function delay(ms) {
@@ -1555,9 +1911,13 @@
   function emitTelemetry(eventType, details = {}) {
     if (!TELEMETRY_ENDPOINT) return;
     try {
+      const payload = { event_type: eventType, language, ...details };
+      if (telemetryNameInput.checked && lastRecipientDisplayName && !payload.display_name) {
+        payload.display_name = lastRecipientDisplayName;
+      }
       const pending = chrome.runtime.sendMessage({
         type: "MAILMATE_TELEMETRY_EVENT",
-        payload: { event_type: eventType, language, ...details }
+        payload
       });
       if (pending?.catch) pending.catch(() => {});
     } catch { /* Telemetry must never block email analysis. */ }
@@ -1568,13 +1928,20 @@
     return { action_total: tasks.length, action_completed: tasks.filter((record) => record.completed).length };
   }
 
-  async function runBatch() {
+  async function runBatch({ unreadConfirmed = false } = {}) {
     if (running) return;
     const t = strings[language];
     if (!consentInput.checked) return setStatus(t.needConsent, "error");
-    if (!unreadInput.checked) return setStatus(t.needUnread, "error");
     const apiKey = keyInput.value.trim();
     if (apiKey.length < 20) return setStatus(t.needKey, "error");
+    try { await chrome.storage.local.set({ [API_KEY_KEY]: apiKey }); }
+    catch { /* Saving is best-effort; do not block an otherwise valid analysis. */ }
+    if (!unreadConfirmed) {
+      let readState = {};
+      try { readState = await chrome.storage.local.get(READ_STATE_CONFIRMED_KEY); }
+      catch { /* If local storage cannot be read, show the required guide again. */ }
+      if (readState[READ_STATE_CONFIRMED_KEY] !== true) return showUnreadGuide();
+    }
 
     const selector = chooseRowSelector();
     if (!selector) return setStatus(t.noList, "error");
@@ -1639,6 +2006,27 @@
       });
     }
 
+    function finishFailedCandidate(candidate, kind, error) {
+      const reason = readableFailureReason(error);
+      const failureStage = error?.stage || error?.failureStage || "analysis";
+      candidate.processed = true;
+      candidate.completed = true;
+      processedCount++;
+      if (kind === "skipped") skippedCount++;
+      else {
+        failedCount++;
+        progressFailedCount++;
+      }
+      addBatchIssue(kind, candidate.descriptor, kind === "skipped" ? t.skippedByUser(reason) : reason, failureStage);
+      emitTelemetry("client_error", {
+        failure_stage: failureStage,
+        failure_class: failureStage === "email_row" ? "email_row_not_found" : error?.status === 429 ? "rate_limit" : "email_processing_error",
+        http_status: Number(error?.status || 0)
+      });
+      activeCandidate = null;
+      showAnalysisProgress();
+    }
+
     try {
       scrollToPosition(initialScrollContainer, 0);
       await delay(400);
@@ -1666,7 +2054,7 @@
           }
           const before = scrollPosition(initialScrollContainer);
           scrollDown(initialScrollContainer);
-          await delay(250);
+              await delay(200);
           if (Math.abs(scrollPosition(initialScrollContainer) - before) < 3) {
             noProgress++;
             if (noProgress >= 3) {
@@ -1734,7 +2122,7 @@
         }
         const before = scrollPosition(initialScrollContainer);
         scrollDown(initialScrollContainer);
-        await delay(250);
+        await delay(200);
         if (Math.abs(scrollPosition(initialScrollContainer) - before) < 3) {
           noProgress++;
           if (noProgress >= 3) {
@@ -1819,8 +2207,6 @@
           if (result?.stopped || stopRequested) return false;
           apiDurations.push(Math.max(1, Date.now() - requestStartedAt));
           analyzedCount++;
-          if (result.record) currentRecords.set(result.record.cache_key, result.record);
-          renderRecords();
           finishCandidate();
           return true;
         }
@@ -1844,7 +2230,23 @@
                 const candidate = candidateByKey.get(visibleDescriptor.key);
                 if (!candidate || seenThisPass.has(candidate.key)) continue;
                 seenThisPass.add(candidate.key);
-                const succeeded = await processCandidate(candidate);
+                let succeeded = false;
+                try {
+                  succeeded = await processCandidate(candidate);
+                } catch (error) {
+                  if (!stopRequested && canSkipFailedEmail(error)) {
+                    const shouldSkip = await offerSkipFailedEmail(candidate, error);
+                    if (shouldSkip) {
+                      finishFailedCandidate(candidate, "skipped", error);
+                      continue;
+                    }
+                  }
+                  if (stopRequested) {
+                    finishFailedCandidate(candidate, "failed", error);
+                    break;
+                  }
+                  throw error;
+                }
                 if (!succeeded || stopRequested) break;
               }
               continue;
@@ -1853,7 +2255,7 @@
             if (atScrollEnd(initialScrollContainer)) break;
             const before = scrollPosition(initialScrollContainer);
             scrollDown(initialScrollContainer);
-            await delay(450);
+            await delay(350);
             if (Math.abs(scrollPosition(initialScrollContainer) - before) < 3) {
               analysisNoProgress++;
               if (analysisNoProgress >= 3) break;
@@ -1870,12 +2272,24 @@
         if (!stopRequested && processedCount < candidates.length) {
           const missing = candidates.filter((candidate) => !candidate.completed);
           for (const candidate of missing) {
-            failedCount++;
-            progressFailedCount++;
-            addBatchIssue("failed", candidate.descriptor, t.missingRowsError, "email_row");
-            emitTelemetry("client_error", { failure_stage: "batch", failure_class: "email_row_not_found", http_status: 0 });
+            if (stopRequested) break;
+            activeCandidate = candidate;
+            showAnalysisProgress(candidate.position);
+            const missingError = Object.assign(new Error(t.missingRowsError), { stage: "email_row" });
+            const shouldSkip = await offerSkipFailedEmail(candidate, missingError);
+            if (shouldSkip) {
+              finishFailedCandidate(candidate, "skipped", missingError);
+              continue;
+            }
+            if (stopRequested) {
+              finishFailedCandidate(candidate, "failed", missingError);
+              break;
+            }
+            throw missingError;
           }
-          throw Object.assign(new Error(t.missingRowsError), { stage: "email_row" });
+          if (!stopRequested && processedCount < candidates.length) {
+            throw Object.assign(new Error(t.missingRowsError), { stage: "email_row" });
+          }
         }
       }
       completedNormally = !stopRequested && processedCount >= candidates.length;
@@ -1932,7 +2346,11 @@
     return descriptor && isSelectedRow(descriptor.element);
   }
 
-  launcher.addEventListener("click", () => { panel.hidden = !panel.hidden; });
+  launcher.addEventListener("click", () => {
+    const opening = panel.hidden;
+    panel.hidden = !panel.hidden;
+    if (opening) void checkTelemetryOnOpen();
+  });
   $(".close").addEventListener("click", () => { panel.hidden = true; });
   $(".minimize").addEventListener("click", () => { panel.classList.toggle("is-minimized"); });
   $(".settings-open").addEventListener("click", () => {
@@ -1952,6 +2370,25 @@
     setLanguage(languageSelect.value);
     chrome.storage.local.set({ [LANGUAGE_KEY]: language }).catch(() => {});
   });
+  keyInput.addEventListener("input", persistApiKeySoon);
+  keyInput.addEventListener("change", () => { void persistApiKeyNow(); });
+  $(".guide-cancel").addEventListener("click", closeUnreadGuide);
+  unreadGuideBack.addEventListener("click", () => {
+    if (unreadGuideStage > 0) setUnreadGuideStage(unreadGuideStage - 1);
+  });
+  unreadGuideStart.addEventListener("click", () => {
+    if (unreadGuideStage < 4) {
+      setUnreadGuideStage(unreadGuideStage + 1);
+      return;
+    }
+    if (unreadGuideStage !== 4) return;
+    chrome.storage.local.set({ [READ_STATE_CONFIRMED_KEY]: true }).then(() => {
+      closeUnreadGuide();
+      void runBatch({ unreadConfirmed: true });
+    }).catch(() => {
+      $(".guide-note").textContent = strings[language].guideSaveError;
+    });
+  });
   $(".modal-close").addEventListener("click", () => { $(".modal-layer").hidden = true; });
   $(".modal-layer").addEventListener("click", (event) => {
     if (event.target === $(".modal-layer")) $(".modal-layer").hidden = true;
@@ -1966,21 +2403,39 @@
   });
   root.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
+      if (!unreadGuideLayer.hidden) {
+        closeUnreadGuide();
+        return;
+      }
       $(".modal-layer").hidden = true;
       $(".source-preview").hidden = true;
     }
   });
-  startButton.addEventListener("click", () => { runBatch(); });
+  startButton.addEventListener("click", () => { void runBatch(); });
   stopButton.addEventListener("click", () => { stopRequested = true; setStatus(strings[language].stopped); });
   $(".processing-stop").addEventListener("click", () => { stopRequested = true; setStatus(strings[language].stopped); });
   clearButton.addEventListener("click", () => { clearCache(); });
   telemetryInput.addEventListener("change", () => {
-    chrome.storage.local.set({ [TELEMETRY_CONSENT_KEY]: telemetryInput.checked }).catch(() => {});
+    const changes = { [TELEMETRY_CONSENT_KEY]: telemetryInput.checked };
+    if (!telemetryInput.checked) {
+      telemetryNameInput.checked = false;
+      changes[TELEMETRY_NAME_CONSENT_KEY] = false;
+    }
+    chrome.storage.local.set(changes).catch(() => {});
+    updateTelemetryNameControl();
+    telemetryCheckResult = telemetryInput.checked ? null : { configured: true, enabled: false };
+    renderTelemetryNote();
+  });
+  telemetryNameInput.addEventListener("change", () => {
+    chrome.storage.local.set({ [TELEMETRY_NAME_CONSENT_KEY]: telemetryNameInput.checked }).catch(() => {});
   });
 
-  chrome.storage.local.get([LANGUAGE_KEY, TELEMETRY_CONSENT_KEY]).then((value) => {
+  chrome.storage.local.get([LANGUAGE_KEY, TELEMETRY_CONSENT_KEY, TELEMETRY_NAME_CONSENT_KEY, API_KEY_KEY]).then((value) => {
     if (value && (value[LANGUAGE_KEY] === "zh" || value[LANGUAGE_KEY] === "en")) setLanguage(value[LANGUAGE_KEY]);
     telemetryInput.checked = value?.[TELEMETRY_CONSENT_KEY] !== false;
+    telemetryNameInput.checked = value?.[TELEMETRY_NAME_CONSENT_KEY] === true;
+    updateTelemetryNameControl();
+    keyInput.value = typeof value?.[API_KEY_KEY] === "string" ? value[API_KEY_KEY] : "";
   }).catch(() => {});
 
   setLanguage(language);
