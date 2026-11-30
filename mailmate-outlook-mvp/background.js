@@ -2,7 +2,7 @@ importScripts("telemetry-config.js");
 const GROQ_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions";
 const TELEMETRY_ENDPOINT = String(globalThis.MAILMATE_TELEMETRY_ENDPOINT || "https://mailmate-telemetry.mailmate-telemetry-261117.workers.dev/v1/events");
 const TELEMETRY_HEALTH_ENDPOINT = TELEMETRY_ENDPOINT.replace(/\/v1\/events\/?$/, "/health");
-const MAILMATE_EXTENSION_VERSION = "0.5.7";
+const MAILMATE_EXTENSION_VERSION = "0.5.8";
 const TELEMETRY_CONSENT_KEY = "mailmate-telemetry-enabled-v1";
 const TELEMETRY_NAME_CONSENT_KEY = "mailmate-telemetry-display-name-enabled-v1";
 const TELEMETRY_INSTALL_KEY = "mailmate-telemetry-installation-id-v1";
@@ -490,13 +490,16 @@ async function analyzeEmail({ apiKey, language, email, display_name: displayName
         diagnostic.failure_class = "timeout";
         void sendTelemetry({ event_type: "groq_error", ...diagnostic });
       }
-      throw new Error("The model request timed out.");
+      throw Object.assign(new Error("The model request timed out."), { failureStage: "timeout" });
     }
     if (!telemetrySent && !error?.status) {
       diagnostic.latency_ms = Date.now() - startedAt;
       diagnostic.failure_stage = "network";
       diagnostic.failure_class = failureClass(error);
       void sendTelemetry({ event_type: "groq_error", ...diagnostic });
+    }
+    if (error && typeof error === "object" && !error.failureStage && diagnostic.failure_stage) {
+      error.failureStage = diagnostic.failure_stage;
     }
     throw error;
   } finally {
@@ -522,6 +525,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       ok: false,
       error: error?.message || "Analysis failed.",
       status: error?.status || 0,
+      failureStage: error?.failureStage || null,
       retryAfter: error?.retryAfter || null,
       rateLimits: error?.rateLimits || null
     }));

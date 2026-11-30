@@ -94,6 +94,9 @@
       etaMinutes: (minutes, seconds) => seconds ? `${minutes} 分 ${seconds} 秒` : `${minutes} 分钟`,
       countIncomplete: "统计结果可能不完整：只计入日期可识别的邮件。",
       retryingItem: (attempt, max) => `当前邮件暂时无法处理，正在自动重试（${attempt}/${max}）…`,
+      skipAfterRetries: (subject, reason) => `“${subject}”多次尝试后仍无法处理（${reason}）。你可以跳过这封邮件并继续分析其余邮件。`,
+      skipCurrentEmail: "跳过此邮件并继续",
+      skippedByUser: (reason) => `用户选择跳过此邮件：${reason}`,
       apologyTitle: "抱歉，本次同步中断了",
       apologyText: "请检查未处理邮件并调整设置后重试；开启本地缓存时，已完成项目会在重试时复用。",
       apologyReason: "中断原因",
@@ -235,6 +238,9 @@
       etaMinutes: (minutes, seconds) => seconds ? `${minutes} min ${seconds} sec` : `${minutes} min`,
       countIncomplete: "The count may be incomplete; only emails with readable list dates are included.",
       retryingItem: (attempt, max) => `This email could not be processed yet. Retrying automatically (${attempt}/${max})…`,
+      skipAfterRetries: (subject, reason) => `“${subject}” still could not be processed after several attempts (${reason}). You can skip this email and continue with the remaining messages.`,
+      skipCurrentEmail: "Skip this email and continue",
+      skippedByUser: (reason) => `Skipped by user: ${reason}`,
       apologyTitle: "Sorry, this sync was interrupted",
       apologyText: "Review emails that need attention and adjust settings before trying again. Completed items are reused when local caching is enabled.",
       apologyReason: "Reason",
@@ -370,7 +376,7 @@
     ".processing-title{margin-top:17px;color:#26344b;font-size:15px;font-weight:750}.processing-note{max-width:310px;margin:8px 0 20px;color:#7b8799;font-size:12px;line-height:1.6}",
     ".processing-progress{width:min(330px,94%);margin-top:24px}.processing-metrics{display:flex;justify-content:space-between;gap:10px;margin-bottom:9px;color:#536176;font-size:12px;text-align:left}.processing-count{overflow-wrap:anywhere}.processing-percent{flex:0 0 auto;color:#26344b;font-weight:750}.processing-track{width:100%;height:9px;overflow:hidden;border-radius:99px;background:#e8edf7}.processing-track span{display:block;width:34%;height:100%;border-radius:inherit;background:linear-gradient(90deg,#a7b6ff,#4665e7,#a7b6ff);animation:mm-progress 1.6s ease-in-out infinite}.processing-track:not(.is-indeterminate) span{width:0%;background:#566fe8;animation:none;transition:width .2s ease}.processing-current{min-height:18px;margin:9px 0 0;color:#566fe8;font-size:12px;font-weight:650;text-align:center}.processing-eta{min-height:18px;margin:5px 0 0;color:#7b8799;font-size:11px;line-height:1.5;text-align:center}",
     ".error-view{min-height:330px;display:grid;place-items:center;padding:24px}.error-view[hidden]{display:none}.apology-card{width:min(520px,100%);padding:24px;border:1px solid #e5e9f1;border-radius:14px;background:#fff;box-shadow:0 10px 35px #23345010}.apology-mark{width:38px;height:38px;display:grid;place-items:center;border-radius:50%;color:#a34437;background:#fff0ed;font-size:22px;font-weight:800}.apology-title{margin:14px 0 0;color:#26344b;font-size:18px}.apology-text{margin:8px 0 0;color:#68758a;font-size:12px}.apology-reason-label{margin:18px 0 5px;color:#8c98a9;font-size:10px;font-weight:700}.apology-reason{padding:10px 12px;border-radius:8px;background:#f7f8fb;color:#3e4a5d;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}.apology-issues{margin-top:12px}.apology-actions{display:flex;gap:8px;margin-top:17px}.apology-actions button{flex:1}",
-    ".processing-stop{margin-top:18px}",
+    ".processing-stop{margin-top:18px}.processing-skip{margin-top:8px}",
     "@keyframes mm-spin{to{transform:rotate(360deg)}}@keyframes mm-progress{0%{transform:translateX(-115%)}100%{transform:translateX(310%)}}",
     ".panel{display:flex;flex-direction:column;height:auto;min-height:0;overflow:hidden}",
     ".panel.show-results{right:22px;bottom:18px;width:min(1190px,calc(100vw - 32px));height:min(700px,calc(100vh - 36px));max-height:none}",
@@ -462,7 +468,7 @@
     '  <p class="status" aria-live="polite"></p>',
     '  <p class="foot unread-note"></p>',
     '  </div>',
-    '  <div class="processing-indicator" hidden aria-live="polite"><div class="processing-spinner" aria-hidden="true"></div><div class="processing-title"></div><p class="processing-note"></p><div class="processing-progress"><div class="processing-metrics"><span class="processing-count"></span><span class="processing-percent"></span></div><div class="processing-track is-indeterminate"><span></span></div><p class="processing-current"></p><p class="processing-eta"></p></div><button class="secondary processing-stop" type="button"></button></div>',
+    '  <div class="processing-indicator" hidden aria-live="polite"><div class="processing-spinner" aria-hidden="true"></div><div class="processing-title"></div><p class="processing-note"></p><div class="processing-progress"><div class="processing-metrics"><span class="processing-count"></span><span class="processing-percent"></span></div><div class="processing-track is-indeterminate"><span></span></div><p class="processing-current"></p><p class="processing-eta"></p></div><button class="secondary processing-skip" type="button" hidden></button><button class="secondary processing-stop" type="button"></button></div>',
     '  </section>',
     '  <section class="error-view" hidden><div class="apology-card"><div class="apology-mark" aria-hidden="true">!</div><h2 class="apology-title"></h2><p class="apology-text"></p><p class="apology-reason-label"></p><div class="apology-reason"></div><button class="apology-issues" type="button" hidden></button><div class="apology-actions"><button class="secondary apology-settings" type="button"></button><button class="primary apology-retry" type="button"></button></div></div></section>',
     '  <section class="results-view" hidden>',
@@ -533,6 +539,7 @@
   const promptOverheadSamples = [];
   let currentProgress = null;
   let batchIssues = [];
+  let pendingSkipResolver = null;
   let terminalErrorMessage = "";
   let preservePartialResults = false;
   let apiKeySaveTimer = 0;
@@ -581,6 +588,7 @@
     $(".processing-title").textContent = t.processingTitle;
     $(".processing-note").textContent = t.processingNote;
     if (currentProgress) updateProcessingProgress(currentProgress);
+    $(".processing-skip").textContent = t.skipCurrentEmail;
     $(".processing-stop").textContent = t.stop;
     startButton.textContent = hasScanned ? t.resume : t.start;
     stopButton.textContent = t.stop;
@@ -1741,6 +1749,7 @@
 
       const error = new Error(response?.error || "Analysis failed.");
       error.status = response?.status || 0;
+      error.failureStage = response?.failureStage || null;
       error.retryAfter = response?.retryAfter || null;
       throw error;
     }
@@ -1789,6 +1798,7 @@
     running = isBusy;
     setupView.classList.toggle("is-running", isBusy);
     $(".processing-indicator").hidden = !isBusy;
+    if (isBusy) $(".processing-skip").hidden = true;
     statusNode.hidden = isBusy;
     startButton.disabled = isBusy;
     stopButton.disabled = !isBusy;
@@ -1799,7 +1809,34 @@
     cacheInput.disabled = isBusy;
     telemetryInput.disabled = isBusy;
     updateTelemetryNameControl();
+    if (!isBusy) $(".processing-skip").hidden = true;
     $(".processing-stop").disabled = !isBusy;
+  }
+
+  function canSkipFailedEmail(error) {
+    const status = Number(error?.status || 0);
+    if ([401, 403, 429].includes(status) || status >= 500) return false;
+    if (["network", "timeout"].includes(error?.failureStage)) return false;
+    if (status === 0 && !["email_read", "cache_body", "email_row", "response_json", "schema_validation"].includes(error?.stage || error?.failureStage)) return false;
+    return error?.stage !== "cache_write";
+  }
+
+  async function offerSkipFailedEmail(candidate, error) {
+    if (!canSkipFailedEmail(error)) return false;
+    const subject = candidate?.descriptor?.subject || strings[language].issueSubjectFallback;
+    const skipButton = $(".processing-skip");
+    $(".processing-current").textContent = strings[language].skipAfterRetries(subject, readableFailureReason(error));
+    skipButton.hidden = false;
+    const shouldSkip = await new Promise((resolve) => { pendingSkipResolver = resolve; });
+    skipButton.hidden = true;
+    return Boolean(shouldSkip) && !stopRequested;
+  }
+
+  function settleSkipChoice(shouldSkip) {
+    if (!pendingSkipResolver) return;
+    const resolve = pendingSkipResolver;
+    pendingSkipResolver = null;
+    resolve(Boolean(shouldSkip));
   }
 
   function delay(ms) {
@@ -1967,6 +2004,27 @@
         averageMs: apiDurations.length ? apiDurations.reduce((sum, duration) => sum + duration, 0) / apiDurations.length : 0,
         countIncomplete, currentPosition
       });
+    }
+
+    function finishFailedCandidate(candidate, kind, error) {
+      const reason = readableFailureReason(error);
+      const failureStage = error?.stage || error?.failureStage || "analysis";
+      candidate.processed = true;
+      candidate.completed = true;
+      processedCount++;
+      if (kind === "skipped") skippedCount++;
+      else {
+        failedCount++;
+        progressFailedCount++;
+      }
+      addBatchIssue(kind, candidate.descriptor, kind === "skipped" ? t.skippedByUser(reason) : reason, failureStage);
+      emitTelemetry("client_error", {
+        failure_stage: failureStage,
+        failure_class: failureStage === "email_row" ? "email_row_not_found" : error?.status === 429 ? "rate_limit" : "email_processing_error",
+        http_status: Number(error?.status || 0)
+      });
+      activeCandidate = null;
+      showAnalysisProgress();
     }
 
     try {
@@ -2172,7 +2230,23 @@
                 const candidate = candidateByKey.get(visibleDescriptor.key);
                 if (!candidate || seenThisPass.has(candidate.key)) continue;
                 seenThisPass.add(candidate.key);
-                const succeeded = await processCandidate(candidate);
+                let succeeded = false;
+                try {
+                  succeeded = await processCandidate(candidate);
+                } catch (error) {
+                  if (!stopRequested && canSkipFailedEmail(error)) {
+                    const shouldSkip = await offerSkipFailedEmail(candidate, error);
+                    if (shouldSkip) {
+                      finishFailedCandidate(candidate, "skipped", error);
+                      continue;
+                    }
+                  }
+                  if (stopRequested) {
+                    finishFailedCandidate(candidate, "failed", error);
+                    break;
+                  }
+                  throw error;
+                }
                 if (!succeeded || stopRequested) break;
               }
               continue;
@@ -2198,12 +2272,24 @@
         if (!stopRequested && processedCount < candidates.length) {
           const missing = candidates.filter((candidate) => !candidate.completed);
           for (const candidate of missing) {
-            failedCount++;
-            progressFailedCount++;
-            addBatchIssue("failed", candidate.descriptor, t.missingRowsError, "email_row");
-            emitTelemetry("client_error", { failure_stage: "batch", failure_class: "email_row_not_found", http_status: 0 });
+            if (stopRequested) break;
+            activeCandidate = candidate;
+            showAnalysisProgress(candidate.position);
+            const missingError = Object.assign(new Error(t.missingRowsError), { stage: "email_row" });
+            const shouldSkip = await offerSkipFailedEmail(candidate, missingError);
+            if (shouldSkip) {
+              finishFailedCandidate(candidate, "skipped", missingError);
+              continue;
+            }
+            if (stopRequested) {
+              finishFailedCandidate(candidate, "failed", missingError);
+              break;
+            }
+            throw missingError;
           }
-          throw Object.assign(new Error(t.missingRowsError), { stage: "email_row" });
+          if (!stopRequested && processedCount < candidates.length) {
+            throw Object.assign(new Error(t.missingRowsError), { stage: "email_row" });
+          }
         }
       }
       completedNormally = !stopRequested && processedCount >= candidates.length;
