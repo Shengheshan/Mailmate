@@ -2412,8 +2412,14 @@
     }
   });
   startButton.addEventListener("click", () => { void runBatch(); });
-  stopButton.addEventListener("click", () => { stopRequested = true; setStatus(strings[language].stopped); });
-  $(".processing-stop").addEventListener("click", () => { stopRequested = true; setStatus(strings[language].stopped); });
+  const stopAnalysis = () => {
+    stopRequested = true;
+    settleSkipChoice(false);
+    setStatus(strings[language].stopped);
+  };
+  $(".processing-skip").addEventListener("click", () => settleSkipChoice(true));
+  stopButton.addEventListener("click", stopAnalysis);
+  $(".processing-stop").addEventListener("click", stopAnalysis);
   clearButton.addEventListener("click", () => { clearCache(); });
   telemetryInput.addEventListener("change", () => {
     const changes = { [TELEMETRY_CONSENT_KEY]: telemetryInput.checked };
